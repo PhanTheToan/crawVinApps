@@ -1,0 +1,129 @@
+# =========================
+# Python cache/build output
+# =========================
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# =========================
+# OS / editor files
+# =========================
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# =========================
+# Local environment/config
+# =========================
+.env
+.env.*
+!.env.example
+*.local
+config.json
+.android-audit/
+
+# =========================
+# Generated audit bundles
+# =========================
+android-security-monthly-review/
+apps/*/*/
+reports/
+report/
+
+# Script temporary work/output folders
+work/
+*_snapshot/
+before_snapshot/
+after_snapshot/
+vapp_*/
+*_merge_work/
+*_tool_tests/
+*_dbs/
+*_before/
+*_after/
+runtime_dbs/
+app_dbs/
+
+# =========================
+# Android APK artifacts
+# =========================
+*.apk
+*.apks
+*.xapk
+*.apkm
+*.aab
+*.idsig
+*.dm
+*.digests
+
+# Decompiled/generated Android source
+apktool*/
+jadx*/
+static-analysis/
+original/
+merged/
+runtime-data/
+logs/
+
+# Runtime/data artifacts pulled from devices
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.mdb
+*.ldb
+*.pb
+*.preferences_pb
+*.xml.bak
+
+# Native/reverse engineering outputs
+*.dex
+*.vdex
+*.odex
+*.oat
+*.jar
+*.aar
+*.so
+*.dylib
+*.dll
+*.class
+
+# Signing keys / sensitive local files
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+
+# Logs and command output
+*.log
+*.trace
+*.tmp
+*.bak

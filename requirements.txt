@@ -1,0 +1,3 @@
+# Runtime Python dependencies
+# The CLI currently uses only Python standard library modules.
+# External command-line tools are required; see README.md.

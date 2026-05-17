@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "android-split-apk-audit"
+version = "0.1.0"
+description = "Automate Android split APK collection, runtime data pull, decompile and best-effort merge."
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "VinSOC" }]
+license = { text = "Internal" }
+dependencies = []
+
+[project.scripts]
+android-audit = "android_audit.cli:main"
+
+[tool.setuptools]
+packages = ["android_audit"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
