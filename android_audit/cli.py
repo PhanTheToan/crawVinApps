@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import difflib
 import json
 import os
 import platform
@@ -269,31 +270,59 @@ def normalize_match_text(value: str) -> str:
 
 
 def token_set(value: str) -> set[str]:
-    stopwords = {"app", "android", "mobile", "vn", "com", "the", "and"}
+    stopwords = {"app", "android", "mobile", "vn", "com", "the", "and", "ios", "office"}
     return {token for token in normalize_match_text(value).split() if len(token) >= 2 and token not in stopwords}
 
 
-def app_query_matches(query: str, package: str, label: str) -> bool:
+def compact_text(value: str) -> str:
+    return normalize_match_text(value).replace(" ", "")
+
+
+def score_app_match(query: str, package: str, label: str) -> float:
+    """Generic fuzzy score for matching Play Store names/device labels/packages.
+
+    This intentionally avoids app-specific hardcoding. It combines normalized
+    substring checks, meaningful token overlap, subset checks and fuzzy ratios.
+    """
     q_norm = normalize_match_text(query)
     label_norm = normalize_match_text(label)
     package_norm = normalize_match_text(package.replace(".", " "))
     if not q_norm:
-        return False
-    if q_norm in label_norm or label_norm in q_norm or q_norm in package_norm:
-        return True
+        return 0.0
+
+    candidates = [value for value in [label_norm, package_norm, compact_text(package)] if value]
+    score = 0.0
+    for candidate in candidates:
+        if q_norm == candidate:
+            score = max(score, 1.0)
+        elif q_norm in candidate or candidate in q_norm:
+            shorter = min(len(q_norm), len(candidate))
+            longer = max(len(q_norm), len(candidate)) or 1
+            score = max(score, 0.72 + 0.18 * (shorter / longer))
+        score = max(score, 0.60 * difflib.SequenceMatcher(None, q_norm, candidate).ratio())
+        score = max(score, 0.55 * difflib.SequenceMatcher(None, compact_text(q_norm), compact_text(candidate)).ratio())
+
     q_tokens = token_set(query)
-    if not q_tokens:
-        return False
     label_tokens = token_set(label)
     package_tokens = token_set(package.replace(".", " "))
-    # Match when the installed label tokens are a meaningful subset of the Play Store name,
-    # e.g. query "Vinpearl E-Learning" vs installed label "E-Learning".
-    if label_tokens and label_tokens.issubset(q_tokens):
-        return True
-    # Or when at least two meaningful tokens overlap.
-    if len(q_tokens & (label_tokens | package_tokens)) >= 2:
-        return True
-    return False
+    candidate_tokens = label_tokens | package_tokens
+    if q_tokens and candidate_tokens:
+        overlap = q_tokens & candidate_tokens
+        union = q_tokens | candidate_tokens
+        score = max(score, len(overlap) / len(union))
+        score = max(score, len(overlap) / len(q_tokens) * 0.85)
+        if label_tokens and label_tokens.issubset(q_tokens):
+            score = max(score, 0.92)
+        if q_tokens.issubset(candidate_tokens):
+            score = max(score, 0.95)
+        if len(overlap) >= 2:
+            score = max(score, 0.80)
+
+    return score
+
+
+def app_query_matches(query: str, package: str, label: str, threshold: float = 0.58) -> bool:
+    return score_app_match(query, package, label) >= threshold
 
 
 def is_probably_package(query: str) -> bool:
@@ -378,8 +407,7 @@ def resolve_package(query: str, tools: Tools, temp_dir: Path) -> tuple[str, str]
 
     log(f"[*] Resolving app label: {query}")
     packages = list_third_party_packages(tools)
-    matches: list[tuple[str, str]] = []
-    lower_query = query.lower()
+    matches: list[tuple[float, str, str]] = []
 
     for package in packages:
         try:
@@ -391,17 +419,21 @@ def resolve_package(query: str, tools: Tools, temp_dir: Path) -> tuple[str, str]
                 tmp_apk = temp_dir / f"{safe_name(package)}-base.apk"
                 pull_file(info.pm_paths[0], tmp_apk, tools)
                 label = get_label_from_apk(tmp_apk, tools)
-            if app_query_matches(query, package, label):
-                matches.append((package, label or package))
+            score = score_app_match(query, package, label)
+            if score >= 0.58:
+                matches.append((score, package, label or package))
         except Exception as exc:  # continue resolving other packages
             log(f"[!] Skipping {package}: {exc}")
 
     if not matches:
+        # Show installed labels to help users choose quickly without app-specific hardcoding.
         raise AuditError(f"No installed third-party package matched app name: {query}")
-    if len(matches) > 1:
-        formatted = "\n".join(f"- {pkg} ({label})" for pkg, label in matches)
+    matches.sort(reverse=True, key=lambda item: item[0])
+    if len(matches) > 1 and matches[0][0] - matches[1][0] < 0.08:
+        formatted = "\n".join(f"- score={score:.2f} {pkg} ({label})" for score, pkg, label in matches[:10])
         raise AuditError(f"Multiple packages matched '{query}'. Re-run with --package.\n{formatted}")
-    return matches[0]
+    _, package, label = matches[0]
+    return package, label
 
 
 def write_text(path: Path, content: str) -> None:
@@ -601,6 +633,65 @@ def rename_nine_patch_to_png(res_dir: Path) -> int:
     return count
 
 
+def collect_defined_resources(res_dir: Path) -> set[tuple[str, str]]:
+    defined: set[tuple[str, str]] = set()
+    values_dir = res_dir / "values"
+    if not values_dir.exists():
+        return defined
+    pattern = re.compile(r'<(string|array|string-array|integer-array|bool|integer|color|dimen|style|plurals|item)\b[^>]*\bname="([A-Za-z0-9_]+)"')
+    for xml_file in values_dir.glob("*.xml"):
+        text = xml_file.read_text(encoding="utf-8", errors="ignore")
+        for res_type, name in pattern.findall(text):
+            normalized = "array" if res_type in {"array", "string-array", "integer-array"} else res_type
+            defined.add((normalized, name))
+    return defined
+
+
+def placeholder_xml_entry(res_type: str, name: str) -> Optional[str]:
+    if res_type == "string":
+        return f'    <string name="{name}">{name}</string>'
+    if res_type == "array":
+        return f'    <array name="{name}" />'
+    if res_type == "bool":
+        return f'    <bool name="{name}">false</bool>'
+    if res_type == "integer":
+        return f'    <integer name="{name}">0</integer>'
+    if res_type == "color":
+        return f'    <color name="{name}">#00000000</color>'
+    if res_type == "dimen":
+        return f'    <dimen name="{name}">0dp</dimen>'
+    if res_type == "style":
+        return f'    <style name="{name}" />'
+    return None
+
+
+def add_missing_manifest_resource_placeholders(base_dir: Path, manifest_text: str) -> list[str]:
+    res_dir = base_dir / "res"
+    values_dir = res_dir / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    defined = collect_defined_resources(res_dir)
+    refs = set(re.findall(r'@(?:[A-Za-z0-9_.]+:)?([A-Za-z0-9_]+)/([A-Za-z0-9_]+)', manifest_text))
+    missing: list[tuple[str, str]] = []
+    for res_type, name in refs:
+        normalized = "array" if res_type in {"array", "string-array", "integer-array"} else res_type
+        if (normalized, name) not in defined:
+            if placeholder_xml_entry(normalized, name):
+                missing.append((normalized, name))
+    if not missing:
+        return []
+    target = values_dir / "audit_placeholders.xml"
+    lines = ['<?xml version="1.0" encoding="utf-8"?>', '<resources>']
+    notes = []
+    for res_type, name in sorted(missing):
+        entry = placeholder_xml_entry(res_type, name)
+        if entry:
+            lines.append(entry)
+            notes.append(f"{res_type}/{name}")
+    lines.append('</resources>')
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return notes
+
+
 def patch_manifest_and_known_resources(base_dir: Path) -> None:
     manifest = base_dir / "AndroidManifest.xml"
     if manifest.exists():
@@ -614,6 +705,12 @@ def patch_manifest_and_known_resources(base_dir: Path) -> None:
             '<meta-data android:name="com.android.vending.splits.required" android:value="true"/>',
             '<meta-data android:name="com.android.vending.splits.required" android:value="false"/>',
         )
+        # Rebuilt single APKs cannot link manifest refs to sibling package names
+        # such as @com.example.feature:string/foo. If the resources are present
+        # locally, rewrite them to @string/foo. Missing simple refs get safe
+        # placeholders to keep the rebuilt APK installable for analysis.
+        text = re.sub(r'@(?:[A-Za-z0-9_]+\.)+[A-Za-z0-9_]+:([A-Za-z0-9_]+)/([A-Za-z0-9_]+)', r'@\1/\2', text)
+        add_missing_manifest_resource_placeholders(base_dir, text)
         if 'android:extractNativeLibs="false"' in text:
             text = text.replace('android:extractNativeLibs="false"', 'android:extractNativeLibs="true"')
         elif 'android:extractNativeLibs=' not in text:
@@ -923,7 +1020,7 @@ def setup_ui(args: argparse.Namespace) -> int:
     print("\nNext recommended command:")
     print("  python3 android_audit.py --doctor")
     print("\nThen run an audit, for example:")
-    print('  python3 android_audit.py "V-App" --wait 30 --clean --clear-data')
+    print('  python3 android_audit.py "Example App" --wait 30 --clean --clear-data')
     return 0
 
 def install_recommendations() -> str:
@@ -1024,7 +1121,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         description="Automate Android split APK audit bundle collection and best-effort merge.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("app", nargs="?", help="App label on device (e.g. 'V-App') or package name (e.g. vn.vsf.app.prod). Not required with --doctor.")
+    parser.add_argument("app", nargs="?", help="App label on device/Play Store name or package name (e.g. com.example.app). Not required with --doctor.")
     parser.add_argument("--doctor", action="store_true", help="Check required/recommended tools and print install guidance.")
     parser.add_argument("--setup", action="store_true", help="Interactive tool path setup UI; saves config to ~/.android-audit/config.json.")
     parser.add_argument("--package", dest="package_override", help="Explicit package name; skips label resolution.")

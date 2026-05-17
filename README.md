@@ -1,18 +1,53 @@
-# Android Split APK Audit Tool
+# 📦 Android Split APK Audit Tool
 
-Công cụ Python CLI hỗ trợ tự động hóa quy trình thu thập và phân tích app Android dạng APK/split APK trên thiết bị Android/emulator đã root.
+Công cụ Python CLI hỗ trợ tự động hóa quy trình thu thập, phân tích và đóng gói artifact cho ứng dụng Android dạng APK/split APK trên thiết bị Android hoặc emulator đã root.
 
-Công cụ này được xây dựng từ flow đã thực hiện thủ công với các app như `V-App` và `Vinpearl E-Learning`:
+Tool nhận đầu vào là **tên app hiển thị trên thiết bị/CH Play** hoặc **`package_name`**, sau đó tự động:
 
-1. Nhận tên app trên thiết bị hoặc package name.
-2. Resolve package từ tên app nếu cần.
-3. Chụp baseline trước khi bật app.
-4. Bật app, chờ app tải component/runtime data.
-5. Chụp snapshot sau khi bật app.
-6. Pull APK/split APK gốc.
-7. Pull dữ liệu runtime trong `/data/data/<package>`.
-8. Decompile và merge APK best-effort.
-9. Xuất bundle phân tích theo cấu trúc chuẩn.
+- Chụp baseline trước khi bật app.
+- Bật app và chờ runtime data/component được tạo.
+- Pull APK/split APK gốc từ thiết bị.
+- Pull dữ liệu runtime trong `/data/data/<package_name>`.
+- Decompile và merge APK best-effort.
+- Xuất bundle phân tích theo cấu trúc chuẩn để phục vụ static/dynamic analysis.
+
+> APK merge là bản rebuild/debug-signed để hỗ trợ phân tích. Không coi APK merge là bản tương đương production/Google Play.
+
+---
+
+## 🧰 Toolchain Tổng Quan
+
+| Icon | Tool | Bắt buộc | Vai trò |
+| --- | --- | --- | --- |
+| 🐍 | Python `>=3.9` | Có | Chạy CLI automation |
+| 🤖 | `adb` / Android SDK Platform-Tools | Có | Kết nối device, bật app, pull APK/data |
+| ☕ | Java/JDK | Có khi merge | Runtime cho `apktool` và `jadx` |
+| 🧩 | `apktool` | Có khi merge | Decode/build APK và resource table |
+| 🔎 | `jadx` | Rất nên có | Fallback decode resource split, hỗ trợ đọc code |
+| 🏗️ | Android SDK Build-Tools | Rất nên có | Cung cấp `aapt`, `zipalign`, `apksigner` |
+| ✍️ | `apksigner` | Nên có | Ký APK merge bằng debug keystore |
+| 📐 | `zipalign` | Nên có | Align APK trước khi ký |
+| 🗃️ | `sqlite3` | Optional | Đọc nhanh database runtime |
+| 🧪 | `split-apks-merger` | Optional | Tool tham khảo/alternative khi merge split APK |
+
+---
+
+## 📚 Mục Lục
+
+- [1. Cấu Trúc Project](#1-cấu-trúc-project)
+- [2. Yêu Cầu Môi Trường](#2-yêu-cầu-môi-trường)
+- [3. Official References](#3-official-references)
+- [4. Cài Đặt Tools](#4-cài-đặt-tools)
+- [5. Kiểm Tra Tools Với Doctor](#5-kiểm-tra-tools-với-doctor)
+- [6. Giao Diện Chọn Tool Paths](#6-giao-diện-chọn-tool-paths)
+- [7. Cách Chạy Cơ Bản](#7-cách-chạy-cơ-bản)
+- [8. Crawl Nhiều App](#8-crawl-nhiều-app)
+- [9. Cấu Trúc Output Bundle](#9-cấu-trúc-output-bundle)
+- [10. Test APK Merge](#10-test-apk-merge)
+- [11. Các Option Chính](#11-các-option-chính)
+- [12. Troubleshooting](#12-troubleshooting)
+- [13. Lưu Ý Bảo Mật](#13-lưu-ý-bảo-mật)
+- [14. So Sánh Kết Quả](#14-so-sánh-kết-quả)
 
 ---
 
@@ -34,25 +69,26 @@ Công cụ này được xây dựng từ flow đã thực hiện thủ công v�
 └── SUMMARY.md
 ```
 
-Ý nghĩa:
+Ý nghĩa chính:
 
 - `android_audit/cli.py` — mã nguồn CLI chính.
-- `android_audit.py` — wrapper tương thích, vẫn có thể chạy `python3 android_audit.py ...`.
+- `android_audit/__main__.py` — cho phép chạy bằng `python3 -m android_audit`.
+- `android_audit.py` — wrapper tương thích với cách chạy script trực tiếp.
 - `run_audit.sh` — wrapper shell cho macOS/Linux.
 - `requirements.txt` — dependency Python runtime.
 - `requirements-dev.txt` — dependency tùy chọn cho dev/lint.
 - `pyproject.toml` — metadata project Python.
-- `SKILLS.md` — quy trình nghiệp vụ chi tiết.
-- `SUMMARY.md` — tóm tắt phiên phân tích mẫu.
+- `SKILLS.md` — mô tả quy trình nghiệp vụ chi tiết.
+- `SUMMARY.md` — tóm tắt trạng thái/phát triển project.
 
 ---
 
 ## 2. Yêu Cầu Môi Trường
 
-### Python
+### 2.1 Python
 
 - Python `>= 3.9`
-- Script hiện dùng Python standard library, nên `requirements.txt` hiện không cần package ngoài.
+- Runtime hiện dùng Python standard library, nên `requirements.txt` không cần package ngoài.
 
 Cài dependency Python:
 
@@ -66,40 +102,36 @@ Nếu muốn cài dev tools:
 python3 -m pip install -r requirements-dev.txt
 ```
 
-### Android Device / Emulator
+### 2.2 Android Device / Emulator
 
-- Thiết bị Android hoặc AVD emulator đã bật.
-- Thiết bị đã root.
-- Máy tính có thể chạy `adb shell su -c id` và nhận `uid=0(root)`.
+Thiết bị cần:
 
-Kiểm tra:
+- Android device hoặc AVD emulator đã bật.
+- Đã cài app cần phân tích.
+- Đã root nếu muốn pull `/data/data/<package_name>`.
+- Máy tính chạy được `adb`.
+
+Kiểm tra device:
 
 ```bash
 adb devices
+```
+
+Kiểm tra root:
+
+```bash
 adb shell su -c id
+```
+
+Kỳ vọng:
+
+```text
+uid=0(root)
 ```
 
 ---
 
-## 3. Tools Cần Cài
-
-Trên máy mới, các tool sau thường **không có sẵn**:
-
-| Tool | Mức độ | Vai trò |
-| --- | --- | --- |
-| `adb` / Android SDK Platform-Tools | Bắt buộc | Kết nối device, bật app, pull APK/data |
-| Java/JDK | Bắt buộc cho merge | Runtime cho `apktool` và `jadx` |
-| Android SDK Build-Tools | Rất nên có | Cung cấp `aapt`, `zipalign`, `apksigner` |
-| `apktool` | Cần cho merge | Decode/build APK bằng resource table |
-| `jadx` | Rất nên có | Fallback decode resource split, đọc code bằng GUI/CLI |
-| `sqlite3` | Optional | Đọc nhanh database runtime |
-| `split-apks-merger` | Optional | Tool tham khảo/alternative cho merge split APK |
-
-Nếu chỉ muốn pull APK/runtime data và chưa cần merge, có thể chạy với `--no-merge` khi chưa cài `apktool/jadx`.
-
----
-
-## 4. Official References
+## 3. Official References
 
 - Android Studio / Command-line tools: `https://developer.android.com/studio`
 - Android SDK Platform-Tools: `https://developer.android.com/tools/releases/platform-tools`
@@ -114,9 +146,9 @@ Nếu chỉ muốn pull APK/runtime data và chưa cần merge, có thể chạy
 
 ---
 
-## 5. Cài Tools Theo Hệ Điều Hành
+## 4. Cài Đặt Tools
 
-### 5.1 macOS
+### 4.1 macOS
 
 Cài nhanh bằng Homebrew:
 
@@ -140,7 +172,7 @@ aapt version
 apksigner version
 ```
 
-### 5.2 Ubuntu/Debian
+### 4.2 Ubuntu/Debian
 
 ```bash
 sudo apt update
@@ -159,7 +191,7 @@ Cài Android command-line tools/build-tools từ trang Android Studio, sau đó:
 sdkmanager --install "platform-tools" "build-tools;37.0.0" "cmdline-tools;latest"
 ```
 
-### 5.3 Windows
+### 4.3 Windows
 
 1. Cài Android Studio hoặc Android command-line tools:
 
@@ -219,7 +251,7 @@ apksigner version
 
 ---
 
-## 6. Kiểm Tra Tool Bằng Doctor
+## 5. Kiểm Tra Tools Với Doctor
 
 Chạy:
 
@@ -227,13 +259,13 @@ Chạy:
 python3 -m android_audit --doctor
 ```
 
-Hoặc dùng wrapper:
+Hoặc wrapper:
 
 ```bash
 python3 android_audit.py --doctor
 ```
 
-Doctor sẽ in ra:
+Doctor sẽ in:
 
 - Tool nào tìm thấy.
 - Tool nào thiếu.
@@ -243,9 +275,9 @@ Doctor sẽ in ra:
 
 ---
 
-## 7. Giao Diện Chọn Tool Paths
+## 6. Giao Diện Chọn Tool Paths
 
-Nếu tools chưa nằm trong `PATH` hoặc muốn chọn thủ công, chạy:
+Nếu tools chưa nằm trong `PATH` hoặc muốn chọn thủ công:
 
 ```bash
 python3 -m android_audit --setup
@@ -268,7 +300,7 @@ Với mỗi tool:
 - Nhập path đầy đủ tới executable.
 - Gõ `skip` để bỏ qua.
 
-Config được lưu tại:
+Config lưu tại:
 
 ```text
 ~/.android-audit/config.json
@@ -278,82 +310,88 @@ Những lần chạy sau tool sẽ tự đọc config này. Có thể override b
 
 ---
 
-## 8. Cách Chạy Cơ Bản
+## 7. Cách Chạy Cơ Bản
 
-### 8.1 Chạy theo tên app
+### 7.1 Chạy Theo Tên App
 
-Có thể nhập tên trên CH Play hoặc label hiển thị trên thiết bị. Ví dụ app trên CH Play là `Vinpearl E-Learning`, nhưng label cài trên thiết bị là `E-Learning`; tool sẽ cố match theo token để resolve đúng package.
-
-```bash
-python3 -m android_audit "V-App" --wait 30 --clean --clear-data
-```
+Có thể nhập tên trên CH Play hoặc label hiển thị trên thiết bị. Tool dùng fuzzy matching/token scoring tổng quát, không hardcode app cụ thể.
 
 ```bash
-python3 -m android_audit "Vinpearl E-Learning" --wait 30 --clean --clear-data
+python3 -m android_audit "<app_display_name>" --wait 30 --clean --clear-data
 ```
+
+Ví dụ generic:
 
 ```bash
-python3 -m android_audit "E-Learning" --wait 30 --clean --clear-data
+python3 -m android_audit "Example Office App" --wait 30 --clean --clear-data
 ```
 
-### 8.2 Chạy theo package name
+### 7.2 Chạy Theo Package Name
+
+Đây là cách chắc chắn nhất:
 
 ```bash
-python3 -m android_audit vn.vsf.app.prod --wait 30 --clean --clear-data
+python3 -m android_audit <package_name> --wait 30 --clean --clear-data
 ```
 
-### 8.3 Không xóa data app
+Ví dụ generic:
+
+```bash
+python3 -m android_audit com.example.app --wait 30 --clean --clear-data
+```
+
+### 7.3 Không Xóa Data App
 
 Bỏ `--clear-data` nếu không muốn mất login/cache hiện tại:
 
 ```bash
-python3 -m android_audit vn.vsf.app.prod --wait 30 --clean
+python3 -m android_audit <package_name> --wait 30 --clean
 ```
 
-### 8.4 Chỉ pull APK/runtime data, không merge
+### 7.4 Chỉ Pull APK/Runtime Data, Không Merge
 
 ```bash
-python3 -m android_audit "V-App" --no-merge --wait 30
+python3 -m android_audit <package_name> --no-merge --wait 30
 ```
 
-### 8.5 Không bật app, chỉ collect trạng thái hiện tại
+### 7.5 Không Bật App, Chỉ Collect Trạng Thái Hiện Tại
 
 ```bash
-python3 -m android_audit vn.vsf.app.prod --no-launch --no-merge
+python3 -m android_audit <package_name> --no-launch --no-merge
 ```
 
-### 8.6 Chỉ định output folder
+### 7.6 Chỉ Định Output Folder
 
 ```bash
-python3 -m android_audit "V-App" --output ./android-security-monthly-review --month 2026-05
+python3 -m android_audit <package_name> --output ./android-security-monthly-review --month 2026-05
 ```
 
 ---
 
-## 9. Crawl Nhiều App
+## 8. Crawl Nhiều App
 
 Hiện CLI xử lý 1 app mỗi lần. Để crawl nhiều app, chạy loop.
 
-### macOS/Linux theo package
+### 8.1 macOS/Linux Theo Package
 
 ```bash
-for APP in vn.vsf.app.prod vn.vingroup.lmsvinpearl; do
+for APP in com.example.app1 com.example.app2; do
   python3 -m android_audit "$APP" --wait 30 --clean --clear-data
 done
 ```
 
-### macOS/Linux theo tên app
+### 8.2 macOS/Linux Theo Tên App
 
 ```bash
-for APP in "V-App" "Vinpearl E-Learning"; do
+for APP in "Example App 1" "Example App 2"; do
   python3 -m android_audit "$APP" --wait 30 --clean --clear-data
 done
 ```
 
-### Windows PowerShell
+### 8.3 Windows PowerShell
 
 ```powershell
-$apps = @("vn.vsf.app.prod", "vn.vingroup.lmsvinpearl")
+$apps = @("com.example.app1", "com.example.app2")
 
 foreach ($app in $apps) {
   python -m android_audit $app --wait 30 --clean --clear-data
@@ -362,18 +400,12 @@ foreach ($app in $apps) {
 
 ---
 
-## 10. Output Bundle
+## 9. Cấu Trúc Output Bundle
 
 Mặc định output nằm tại:
 
 ```text
-android-security-monthly-review/apps/<package>/<YYYY-MM>/
-```
-
-Ví dụ:
-
-```text
-android-security-monthly-review/apps/vn.vsf.app.prod/2026-05/
+android-security-monthly-review/apps/<package_name>/<YYYY-MM>/
 ```
 
 Cấu trúc:
@@ -393,7 +425,7 @@ report/
 work/
 ```
 
-### 10.1 `original/`
+### 9.1 `original/`
 
 Chứa APK/split APK gốc pull từ thiết bị:
 
@@ -408,9 +440,9 @@ sha256.txt
 
 Nếu app tải thêm dynamic feature được Package Manager quản lý, sau khi bật app `pm path` có thêm split thì script sẽ tự pull vào `original/`.
 
-### 10.2 `runtime-data/`
+### 9.2 `runtime-data/`
 
-Chứa dữ liệu runtime từ `/data/data/<package>`:
+Chứa dữ liệu runtime từ `/data/data/<package_name>`:
 
 ```text
 databases/
@@ -426,9 +458,9 @@ file_manifest.txt
 sha256.txt
 ```
 
-Nếu app tự tải plugin/module `.apk`, `.dex`, `.jar`, `.so`, `.js`, `.json` vào app data, script sẽ pull về trong `runtime-data/`. Tuy nhiên các plugin này chưa được tự động merge vào APK chính.
+Nếu app tự tải plugin/module `.apk`, `.dex`, `.jar`, `.so`, `.js`, `.json` vào app data, script sẽ pull về trong `runtime-data/`. Các plugin này chưa được tự động merge vào APK chính.
 
-### 10.3 `merged/`
+### 9.3 `merged/`
 
 Chứa APK merge best-effort:
 
@@ -440,9 +472,9 @@ merge_notes.txt
 sha256.txt
 ```
 
-APK merge được rebuild và ký debug. Không nên coi là tương đương bản Google Play.
+APK merge được rebuild và ký debug bằng `apksigner`. Không nên coi là tương đương bản Google Play/production.
 
-### 10.4 `static-analysis/`
+### 9.4 `static-analysis/`
 
 Chứa output decode/decompile:
 
@@ -452,7 +484,7 @@ apktool-splits/
 jadx-splits/
 ```
 
-### 10.5 `logs/`
+### 9.5 `logs/`
 
 Chứa log từ:
 
@@ -466,30 +498,22 @@ top activity
 
 ---
 
-## 11. Test APK Merge
+## 10. Test APK Merge
 
 Nếu muốn thử cài APK merge:
 
 ```bash
-adb uninstall <package>
-adb install android-security-monthly-review/apps/<package>/<YYYY-MM>/merged/app_merge.apk
-adb shell monkey -p <package> -c android.intent.category.LAUNCHER 1
-```
-
-Ví dụ:
-
-```bash
-adb uninstall vn.vsf.app.prod
-adb install android-security-monthly-review/apps/vn.vsf.app.prod/2026-05/merged/app_merge.apk
-adb shell monkey -p vn.vsf.app.prod -c android.intent.category.LAUNCHER 1
+adb uninstall <package_name>
+adb install android-security-monthly-review/apps/<package_name>/<YYYY-MM>/merged/app_merge.apk
+adb shell monkey -p <package_name> -c android.intent.category.LAUNCHER 1
 ```
 
 Nếu crash, lấy log:
 
 ```bash
 adb logcat -c
-adb shell monkey -p vn.vsf.app.prod -c android.intent.category.LAUNCHER 1
-adb logcat -d | grep -i -E "vn.vsf.app.prod|AndroidRuntime|FATAL EXCEPTION|UnsatisfiedLinkError|Integrity|signature"
+adb shell monkey -p <package_name> -c android.intent.category.LAUNCHER 1
+adb logcat -d | grep -i -E "<package_name>|AndroidRuntime|FATAL EXCEPTION|UnsatisfiedLinkError|Integrity|signature"
 ```
 
 Lưu ý:
@@ -500,7 +524,7 @@ Lưu ý:
 
 ---
 
-## 12. Các Option Chính
+## 11. Các Option Chính
 
 ```text
 app                 Tên app hoặc package name
@@ -530,11 +554,11 @@ python3 -m android_audit --help
 
 ---
 
-## 13. Troubleshooting
+## 12. Troubleshooting
 
-### Không tìm thấy app theo tên
+### 12.1 Không Tìm Thấy App Theo Tên
 
-Tên trên CH Play có thể khác label sau khi cài trên thiết bị. Ví dụ `Vinpearl E-Learning` có thể hiển thị là `E-Learning`. Hãy thử tên ngắn hơn hoặc dùng package trực tiếp.
+Tên trên CH Play có thể khác label sau khi cài trên thiết bị. Hãy thử tên ngắn hơn hoặc dùng package trực tiếp.
 
 Liệt kê package bên thứ ba:
 
@@ -545,22 +569,17 @@ adb shell pm list packages -3 | sort
 Chạy bằng package trực tiếp:
 
 ```bash
-python3 -m android_audit vn.vsf.app.prod --wait 30 --clean
-python3 -m android_audit vn.vingroup.lmsvinpearl --wait 30 --clean
+python3 -m android_audit <package_name> --wait 30 --clean
 ```
 
-### Thiếu tool
-
-Chạy:
+### 12.2 Thiếu Tool
 
 ```bash
 python3 -m android_audit --doctor
 python3 -m android_audit --setup
 ```
 
-### Root không hoạt động
-
-Kiểm tra:
+### 12.3 Root Không Hoạt Động
 
 ```bash
 adb shell su -c id
@@ -572,25 +591,40 @@ Kỳ vọng:
 uid=0(root)
 ```
 
-### `apktool` lỗi density split
+### 12.4 `apktool` Lỗi Density Split
 
-Script sẽ fallback bằng `jadx --no-src`. Xem log:
+Script sẽ fallback bằng `jadx --no-src`. Ngoài ra tool sẽ tự patch một số lỗi rebuild phổ biến như manifest reference có prefix package khác:
+
+```text
+@com.example.feature:string/name -> @string/name
+```
+
+Nếu thiếu resource đơn giản, tool tạo placeholder an toàn để APK rebuild được cho mục đích phân tích.
+
+Xem log:
 
 ```text
 logs/apktool_decode_*.log
 logs/jadx_*.log
+logs/apktool_build_*.log
 ```
 
-### Cài APK merge lỗi native libraries
+### 12.5 Cài APK Merge Lỗi Native Libraries
 
-Script đã patch `extractNativeLibs=true` khi rebuild. Nếu vẫn lỗi, xem:
+Tool tự patch:
+
+```text
+android:extractNativeLibs="true"
+```
+
+Nếu vẫn lỗi, xem:
 
 ```text
 logs/apktool_build_*.log
 logs/apksigner_verify.log
 ```
 
-### App merge install được nhưng crash
+### 12.6 App Merge Install Được Nhưng Crash
 
 Có thể do:
 
@@ -601,11 +635,11 @@ Có thể do:
 - Server-side validation
 - Resource merge chưa hoàn hảo
 
-Dùng logcat để xác định nguyên nhân.
+Dùng `logcat` để xác định nguyên nhân.
 
 ---
 
-## 14. Lưu Ý Bảo Mật
+## 13. Lưu Ý Bảo Mật
 
 - Chỉ phân tích app trong phạm vi được phép kiểm thử.
 - Không công khai token, session, PII hoặc dữ liệu người dùng.
@@ -614,9 +648,9 @@ Dùng logcat để xác định nguyên nhân.
 
 ---
 
-## 15. Quy Trình So Sánh Kết Quả
+## 14. So Sánh Kết Quả
 
-Sau khi tự chạy tool, gửi lại các thông tin này để so sánh:
+Sau khi tự chạy tool, có thể gửi lại các thông tin này để so sánh:
 
 ```text
 Dòng summary cuối script
@@ -630,7 +664,7 @@ Cây thư mục top-level của bundle
 macOS/Linux:
 
 ```bash
-ROOT=android-security-monthly-review/apps/vn.vsf.app.prod/2026-05
+ROOT=android-security-monthly-review/apps/<package_name>/<YYYY-MM>
 cat "$ROOT/original/sha256.txt"
 cat "$ROOT/merged/sha256.txt"
 cat "$ROOT/merged/merge_notes.txt"
@@ -641,7 +675,7 @@ find "$ROOT" -maxdepth 2 -mindepth 1 | sort | sed "s#$ROOT/##"
 Windows PowerShell:
 
 ```powershell
-$ROOT="android-security-monthly-review\apps\vn.vsf.app.prod\2026-05"
+$ROOT="android-security-monthly-review\apps\<package_name>\<YYYY-MM>"
 Get-Content "$ROOT\original\sha256.txt"
 Get-Content "$ROOT\merged\sha256.txt"
 Get-Content "$ROOT\merged\merge_notes.txt"
